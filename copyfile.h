@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2004-2019 Apple, Inc. All rights reserved.
+ * Copyright (c) 2004-2023 Apple, Inc. All rights reserved.
  *
  * @APPLE_LICENSE_HEADER_START@
  * 
@@ -36,6 +36,7 @@
 #include <stdint.h>
 
 __BEGIN_DECLS
+__ptrcheck_abi_assume_single()
 struct _copyfile_state;
 typedef struct _copyfile_state * copyfile_state_t;
 typedef uint32_t copyfile_flags_t;
@@ -52,7 +53,7 @@ typedef uint32_t copyfile_flags_t;
  *   int	negative for error
  */
 
-int copyfile(const char *from, const char *to, copyfile_state_t state, copyfile_flags_t flags);
+int copyfile(const char *__unsafe_indexable from, const char *__unsafe_indexable to, copyfile_state_t state, copyfile_flags_t flags);
 int fcopyfile(int from_fd, int to_fd, copyfile_state_t, copyfile_flags_t flags);
 
 int copyfile_state_free(copyfile_state_t);
@@ -62,7 +63,7 @@ copyfile_state_t copyfile_state_alloc(void);
 int copyfile_state_get(copyfile_state_t s, uint32_t flag, void * dst);
 int copyfile_state_set(copyfile_state_t s, uint32_t flag, const void * src);
 
-typedef int (*copyfile_callback_t)(int, int, copyfile_state_t, const char *, const char *, void *);
+typedef int (*copyfile_callback_t)(int, int, copyfile_state_t, const char *__unsafe_indexable, const char *__unsafe_indexable, void *);
 
 #define COPYFILE_STATE_SRC_FD		1
 #define COPYFILE_STATE_SRC_FILENAME	2
@@ -74,6 +75,14 @@ typedef int (*copyfile_callback_t)(int, int, copyfile_state_t, const char *, con
 #define	COPYFILE_STATE_COPIED		8
 #define	COPYFILE_STATE_XATTRNAME	9
 #define	COPYFILE_STATE_WAS_CLONED	10
+#define	COPYFILE_STATE_SRC_BSIZE	11
+#define	COPYFILE_STATE_DST_BSIZE	12
+#define	COPYFILE_STATE_BSIZE		13
+#define	COPYFILE_STATE_FORBID_CROSS_MOUNT	14
+#define	COPYFILE_STATE_NOCPROTECT	15
+#define	COPYFILE_STATE_PRESERVE_SUID		16
+#define	COPYFILE_STATE_RECURSIVE_SRC_FTSENT	17
+#define	COPYFILE_STATE_FORBID_DST_EXISTING_SYMLINKS	18
 
 
 #define	COPYFILE_DISABLE_VAR	"COPYFILE_DISABLE"
@@ -89,6 +98,7 @@ typedef int (*copyfile_callback_t)(int, int, copyfile_state_t, const char *, con
 #define COPYFILE_METADATA   (COPYFILE_SECURITY | COPYFILE_XATTR)
 #define COPYFILE_ALL	    (COPYFILE_METADATA | COPYFILE_DATA)
 
+#define COPYFILE_NOCACHE	(1<<14) /* when using fcopyfile() force the fd to turn caching off */
 #define	COPYFILE_RECURSIVE	(1<<15)	/* Descend into hierarchies */
 #define COPYFILE_CHECK		(1<<16) /* return flags for xattr or acls if set */
 #define COPYFILE_EXCL		(1<<17) /* fail if destination exists */

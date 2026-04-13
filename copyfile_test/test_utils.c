@@ -10,13 +10,83 @@
 #include <removefile.h>
 #include <unistd.h>
 #include <sys/fcntl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 
 #include "test_utils.h"
 #include "systemx.h"
 
-static bool verify_xattr_content(int fd, const char *xattr_name, const char *expected, ssize_t size) {
+#pragma mark -- Helpers that verify data and properties
+
+bool verify_times(const char *timename, const struct timespec *expected, const struct timespec *actual) {
+	bool equal = true;
+
+	if (expected->tv_sec != actual->tv_sec) {
+		equal = false;
+		printf("time %s: (%lu) seconds does not match expected (%lu)\n", timename,
+			actual->tv_sec, expected->tv_sec);
+	}
+
+	if (expected->tv_nsec != actual->tv_nsec) {
+		equal = false;
+		printf("time %s: (%lu) nanoseconds does not match expected (%lu)\n", timename,
+			actual->tv_nsec, expected->tv_nsec);
+	}
+
+	return equal;
+}
+
+bool verify_path_missing_xattr(const char *path, const char *xattr_name) {
+	ssize_t size_or_error = getxattr(path, xattr_name, NULL, 0, 0, XATTR_SHOWCOMPRESSION);
+	if (size_or_error != -1) {
+		printf("xattr %s: unexpectedly present on %s\n", xattr_name, path);
+		return false;
+	} else if (errno != ENOATTR) {
+		printf("xattr %s: getxattr(2) got unexpected error %d\n", xattr_name, errno);
+		return false;
+	}
+
+	return true;
+}
+
+static bool verify_xattr_content(const char *xattr_name, const char *expected, char *actual,
+								 size_t size) {
+	bool equal = (memcmp(actual, expected, size) == 0);
+	if (!equal) {
+		printf("xattr %s: content does not match expected\n", xattr_name);
+
+		// Find the first non-matching byte and print it out.
+		for (size_t bad_off = 0; bad_off < size; bad_off++) {
+			if (expected[bad_off] != actual[bad_off]) {
+				printf("first mismatch is at offset %zu, original 0x%llx expected 0x%llx\n",
+					   bad_off, (unsigned long long)expected[bad_off],
+					   (unsigned long long)actual[bad_off]);
+				break;
+			}
+		}
+	}
+
+	return equal;
+}
+
+bool verify_path_xattr_content(const char *path, const char *xattr_name, const char *expected,
+							   size_t size) {
+	// Verify that the file referenced by the path `path` has an xattr named `xattr_name`
+	// of size `size` and with contents equal to `expected`.
+	char *actual = NULL;
+	bool equal;
+
+	assert_with_errno(actual = malloc(size));
+	assert_with_errno(getxattr(path, xattr_name, actual, size, 0, XATTR_SHOWCOMPRESSION) == (ssize_t)size);
+	equal = verify_xattr_content(xattr_name, expected, actual, size);
+
+	free(actual);
+	return equal;
+}
+
+static bool verify_fd_xattr_content(int fd, const char *xattr_name, const char *expected,
+									size_t size) {
 	// Verify that the file referenced by `fd` has an xattr named `xattr_name`
 	// of size `size` and with contents equal to `expected`.
 	char *actual = NULL;
@@ -24,12 +94,8 @@ static bool verify_xattr_content(int fd, const char *xattr_name, const char *exp
 
 	assert(fd > 0 && xattr_name && expected);
 	assert_with_errno(actual = malloc(size));
-	assert_with_errno(fgetxattr(fd, xattr_name, actual, size, 0, 0) == size);
-
-	equal = (memcmp(actual, expected, size) == 0);
-	if (!equal) {
-		printf("xattr %s: content does not match expected\n", xattr_name);
-	}
+	assert_with_errno(fgetxattr(fd, xattr_name, actual, size, 0, XATTR_SHOWCOMPRESSION) == (ssize_t)size);
+	equal = verify_xattr_content(xattr_name, expected, actual, size);
 
 	free(actual);
 	return equal;
@@ -59,7 +125,7 @@ bool verify_fd_xattr_contents(int orig_fd, int copy_fd) {
 
 	assert_with_errno(namebuf = malloc(orig_size));
 
-	assert_with_errno(flistxattr(orig_fd, namebuf, orig_size, 0) == orig_size);
+	assert_with_errno(flistxattr(orig_fd, namebuf, orig_size, XATTR_SHOWCOMPRESSION) == orig_size);
 
 	end = namebuf + orig_size - 1;
 	if (*end != 0) {
@@ -67,11 +133,13 @@ bool verify_fd_xattr_contents(int orig_fd, int copy_fd) {
 	}
 
 	for (name = namebuf; name <= end; name += strlen(name) + 1) {
-		xa_size = fgetxattr(orig_fd, name, 0, 0, 0, 0);
+		xa_size = fgetxattr(orig_fd, name, 0, 0, 0, XATTR_SHOWCOMPRESSION);
 		assert(xa_size >= 0);
-		assert_with_errno(xa_buf = malloc(xa_size));
-		assert_with_errno(fgetxattr(orig_fd, name, xa_buf, xa_size, 0, 0) == xa_size);
-		equal = equal && verify_xattr_content(copy_fd, name, xa_buf, xa_size);
+		size_t xa_size_u = (size_t) xa_size;
+
+		assert_with_errno(xa_buf = malloc(xa_size_u));
+		assert_with_errno(fgetxattr(orig_fd, name, xa_buf, xa_size_u, 0, XATTR_SHOWCOMPRESSION) == xa_size);
+		equal = equal && verify_fd_xattr_content(copy_fd, name, xa_buf, xa_size_u);
 		free(xa_buf);
 
 		if (!equal) {
@@ -83,15 +151,41 @@ bool verify_fd_xattr_contents(int orig_fd, int copy_fd) {
 	return equal;
 }
 
-bool verify_st_flags(struct stat *sb, uint32_t flags_to_expect) {
+bool verify_st_flags(const struct stat *sb, uint32_t flags_to_check, uint32_t expected_flags) {
 	// Verify that sb's flags include flags_to_expect.
-	if (((sb->st_flags & flags_to_expect)) != flags_to_expect) {
-		printf("st_flags (%u) do not include expected flags (%u)\n",
-			sb->st_flags, flags_to_expect);
+	uint32_t actual_flags = (sb->st_flags & flags_to_check);
+	if (actual_flags != expected_flags) {
+		printf("st_flags (%#x & %#x) == %#x do not match expected flags (%#x)\n",
+			sb->st_flags, flags_to_check, actual_flags, expected_flags);
 		return false;
 	}
 
 	return true;
+}
+
+bool verify_st_ids_and_mode(const struct stat *expected, const struct stat *actual) {
+	// verify that UID, GID, and perms are as expected
+	bool equal = true;
+
+	if (expected->st_uid != actual->st_uid) {
+		equal = false;
+		printf("st_uid (%u) does not match expected (%u)\n",
+			actual->st_uid, expected->st_uid);
+	}
+
+	if (expected->st_gid != actual->st_gid) {
+		equal = false;
+		printf("st_gid (%u) does not match expected (%u)\n",
+			actual->st_gid, expected->st_gid);
+	}
+
+	if (expected->st_mode != actual->st_mode) {
+		equal = false;
+		printf("st_mode (%u) does not match expected (%u)\n",
+			actual->st_mode, expected->st_mode);
+	}
+
+	return equal;
 }
 
 bool verify_contents_with_buf(int orig_fd, off_t orig_pos, const char *expected, size_t length)
@@ -138,7 +232,7 @@ bool verify_fd_contents(int orig_fd, off_t orig_pos, int copy_fd, off_t copy_pos
 
 	// Read the contents into our temporary buffers, and call memcmp().
 	errno = 0;
-	ssize_t pread_res = pread(orig_fd, orig_contents, length, 0);
+	ssize_t pread_res = pread(orig_fd, orig_contents, length, orig_pos);
 	assert_with_errno(pread_res == (off_t) length);
 	assert_with_errno(pread(copy_fd, copy_contents, length, copy_pos) >= 0);
 	equal = (memcmp(orig_contents, copy_contents, length) == 0);
@@ -172,7 +266,7 @@ bool verify_copy_contents(const char *orig_name, const char *copy_name) {
 	return !rc;
 }
 
-bool verify_copy_sizes(struct stat *orig_sb, struct stat *copy_sb, copyfile_state_t cpf_state,
+bool verify_copy_sizes(const struct stat *orig_sb, const struct stat *copy_sb, copyfile_state_t cpf_state,
 					   bool do_sparse, off_t src_start) {
 	off_t cpf_bytes_copied, blocks_offset;
 	bool result = true;
@@ -206,6 +300,8 @@ bool verify_copy_sizes(struct stat *orig_sb, struct stat *copy_sb, copyfile_stat
 	return result;
 }
 
+#pragma mark -- Helpers that write / modify files
+
 int create_hole_in_fd(int fd, off_t offset, off_t length) {
 	struct fpunchhole punchhole_args = {
 		.fp_flags = 0,
@@ -217,13 +313,89 @@ int create_hole_in_fd(int fd, off_t offset, off_t length) {
 	return fcntl(fd, F_PUNCHHOLE, &punchhole_args);
 }
 
+void write_compressible_data(int fd) {
+	// adapted from test_clonefile
+	char dbuf[4096];
+
+	// write some easily compressible data
+	memset_pattern4(dbuf, "ABCD", sizeof(dbuf));
+	for (int idx = 0; idx < 32; idx++) {
+		check_io(write(fd, dbuf, sizeof(dbuf)), sizeof(dbuf));
+	}
+}
+
+void compress_file(const char *path, const char *type) {
+	assert_no_err(systemx(AFSCUTIL_PATH, SYSTEMX_QUIET, "-c", "-t", type, path, NULL));
+}
 
 void create_test_file_name(const char *dir, const char *postfix, int id, char *string_out) {
 	// Make a name for this new file and put it in string_out, which should be BSIZE_B bytes.
 	assert_with_errno(snprintf(string_out, BSIZE_B, "%s/testfile-%d.%s", dir, id, postfix) > 0);
 }
 
-void disk_image_create(const char *fstype, size_t size_in_mb) {
+void set_up_test_dir(uint32_t *bsize_out) {
+	(void)removefile(TEST_DIR, NULL, REMOVEFILE_RECURSIVE);
+	assert_no_err(mkdir(TEST_DIR, 0777));
+
+	if (bsize_out) {
+		// Make sure the test directory is apfs formatted
+		// and we have a sane block size.
+		// Then, save that block size.
+		struct statfs stb;
+
+		assert_no_err(statfs(TEST_DIR, &stb));
+		assert_no_err(memcmp(stb.f_fstypename, APFS_FSTYPE, sizeof(APFS_FSTYPE)));
+		if (stb.f_bsize < MIN_BLOCKSIZE_B || stb.f_bsize > MAX_BLOCKSIZE_B) {
+			stb.f_bsize = DEFAULT_BLOCKSIZE_B;
+		}
+		*bsize_out = stb.f_bsize;
+	}
+}
+
+// This is necessary so we don't have to worry about
+// the actual size/lifetime of the contents of each test_t
+// (like the string name).
+typedef struct compared_test {
+	test_t *test;
+} compared_test_t;
+
+static int test_comp(const void *_lhs, const void *_rhs) {
+	test_t *lhs = ((compared_test_t *)_lhs)->test;
+	test_t *rhs = ((compared_test_t *)_rhs)->test;
+
+	return -strcmp(lhs->t_name, rhs->t_name);
+}
+
+void sort_tests(tests_t *tests) {
+	// adapted from test_apfs
+	test_t *test, *next_test;
+	unsigned test_idx = 0;
+	compared_test_t *sorted_tests;
+	assert_with_errno(sorted_tests = malloc(sizeof(compared_test_t) * tests->t_num));
+
+	LIST_FOREACH_SAFE(test, &tests->t_tests, t_list, next_test) {
+		sorted_tests[test_idx].test = test;
+		test_idx++;
+		LIST_REMOVE(test, t_list);
+	}
+
+	qsort(sorted_tests, tests->t_num, sizeof(compared_test_t), test_comp);
+
+	for (test_idx = 0; test_idx < tests->t_num; test_idx++) {
+		LIST_INSERT_HEAD(&tests->t_tests, sorted_tests[test_idx].test, t_list);
+	}
+
+	free(sorted_tests);
+}
+
+#pragma mark -- Disk image functions
+
+#if TARGET_OS_OSX
+
+// We only support one disk image mounted at a time,
+// but it can be at any path.
+// This is macOS only as hdiutil is not meaningful on iOS.
+void disk_image_create(const char *fstype, const char *mount_path, size_t size_in_mb) {
 	char size[BSIZE_B];
 
 	// Set up good default values.
@@ -233,28 +405,33 @@ void disk_image_create(const char *fstype, size_t size_in_mb) {
 	if (size_in_mb > MAX_DISK_IMAGE_SIZE_MB) {
 		size_in_mb = MAX_DISK_IMAGE_SIZE_MB;
 	}
-	assert_with_errno(snprintf(size, BSIZE_B, "%zum", size_in_mb) >= 3);
+	assert_with_errno(snprintf(size, BSIZE_B, "%zum", size_in_mb) >= 2);
 
 	// Unmount and remove the sparseimage if it already exists.
-	disk_image_destroy(true);
-	if (removefile(DISK_IMAGE_PATH, NULL, REMOVEFILE_RECURSIVE) < 0) {
-		assert_with_errno(errno == ENOENT);
-	}
+	disk_image_destroy(mount_path, true);
 
 	// Make the disk image.
 	assert_no_err(systemx(HDIUTIL_PATH, SYSTEMX_QUIET, "create", "-fs", fstype,
-						  "-size", size, "-type", "SPARSE", "-volname", "apfs_sparse",
+						  "-size", size, "-type", "SPARSE", "-volname", "copyfile_test",
 						  DISK_IMAGE_PATH, NULL));
 
 	// Attach the disk image.
-	assert_no_err(systemx(HDIUTIL_PATH, SYSTEMX_QUIET, "attach", DISK_IMAGE_PATH, NULL));
+	assert_no_err(systemx(HDIUTIL_PATH, SYSTEMX_QUIET, "attach", DISK_IMAGE_PATH,
+		"-mountpoint", mount_path, NULL));
 }
 
-void disk_image_destroy(bool allow_failure) {
+void disk_image_destroy(const char *mount_path, bool allow_failure) {
 	// If the caller allows, ignore any failures (also silence stderr).
 	if (allow_failure) {
-		systemx(HDIUTIL_PATH, "eject", MOUNT_PATH, SYSTEMX_QUIET, SYSTEMX_QUIET_STDERR, NULL);
+		systemx(HDIUTIL_PATH, "eject", mount_path, SYSTEMX_QUIET, SYSTEMX_QUIET_STDERR, NULL);
 	} else {
-		assert_no_err(systemx(HDIUTIL_PATH, "eject", MOUNT_PATH, SYSTEMX_QUIET, NULL));
+		assert_no_err(systemx(HDIUTIL_PATH, "eject", mount_path, SYSTEMX_QUIET, NULL));
+	}
+
+	if ((removefile(DISK_IMAGE_PATH, NULL, REMOVEFILE_RECURSIVE)) && !allow_failure) {
+		assert_with_errno(errno == ENOENT);
 	}
 }
+
+#endif // TARGET_OS_OSX
+
