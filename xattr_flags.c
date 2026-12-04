@@ -29,8 +29,10 @@
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
+#if __BLOCKS__
 #include <dispatch/dispatch.h>
 #include <xpc/private.h>
+#endif
 
 #include <xattr_flags.h>
 
@@ -104,6 +106,7 @@ PropertyListMapTable[] = {
  * so, then this can simply be turned into a mask of which bits to check
  * as being exclusionary.
  */
+#if __BLOCKS__
 static const struct divineIntent {
 	xattr_operation_intent_t intent;
 	int (^checker)(xattr_flags_t);
@@ -128,6 +131,44 @@ static const struct divineIntent {
 		} },
 	{ 0, 0 },
 };
+#else
+static int checkCopyIntent(xattr_flags_t flags)
+{
+	if (flags & XATTR_FLAG_NEVER_PRESERVE)
+		return 0;
+	return 1;
+}
+
+static int checkSaveIntent(xattr_flags_t flags)
+{
+	if (flags & (XATTR_FLAG_CONTENT_DEPENDENT | XATTR_FLAG_NEVER_PRESERVE))
+		return 0;
+	return 1;
+}
+
+static int checkShareIntent(xattr_flags_t flags)
+{
+	if ((flags & (XATTR_FLAG_NO_EXPORT | XATTR_FLAG_NEVER_PRESERVE)) != 0)
+		return 0;
+	return 1;
+}
+
+static int checkSyncIntent(xattr_flags_t flags)
+{
+	return (flags & (XATTR_FLAG_SYNCABLE | XATTR_FLAG_NEVER_PRESERVE)) == XATTR_FLAG_SYNCABLE;
+}
+
+static const struct divineIntent {
+	xattr_operation_intent_t intent;
+	int (*checker)(xattr_flags_t);
+} intentTable[] = {
+	{ XATTR_OPERATION_INTENT_COPY, checkCopyIntent },
+	{ XATTR_OPERATION_INTENT_SAVE, checkSaveIntent },
+	{ XATTR_OPERATION_INTENT_SHARE, checkShareIntent },
+	{ XATTR_OPERATION_INTENT_SYNC, checkSyncIntent },
+	{ 0, 0 },
+};
+#endif
 
 
 /*
@@ -138,6 +179,7 @@ static const char *
 nameInDefaultList(const char *eaname)
 {
 	const struct defaultList *retval;
+#if __BLOCKS__
 	static dispatch_once_t onceToken;
     
 	dispatch_once(&onceToken, ^{
@@ -147,6 +189,10 @@ nameInDefaultList(const char *eaname)
 			defaultPropertyTable = defaultUnboxedPropertyTable;
 		}
 	});
+#else
+	// Mac OS X 10.5 has no application sandbox
+	defaultPropertyTable = defaultUnboxedPropertyTable;
+#endif
 
 	for (retval = defaultPropertyTable; retval->eaName; retval++) {
 		if ((retval->flags & propFlagsPrefix) != 0 &&

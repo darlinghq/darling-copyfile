@@ -53,7 +53,7 @@
 #endif
 
 #include <TargetConditionals.h>
-#if !TARGET_OS_IPHONE
+#if !TARGET_OS_IPHONE && !defined(__ppc__) /* the ppc slice has no libquarantine: the stubs of the iOS configuration are used */
 #include <quarantine.h>
 
 #define	XATTR_QUARANTINE_NAME qtn_xattr_name
@@ -78,6 +78,13 @@ static int qtn_file_set_flags(__unused void *x, __unused uint32_t flags) { retur
 #include "copyfile.h"
 #include "copyfile_private.h"
 #include "xattr_flags.h"
+
+#if !__BLOCKS__
+static int copyfile_compare_names(const void *left, const void *right)
+{
+	return strcmp(*(char**)left, *(char**)right);
+}
+#endif
 
 #define XATTR_ROOT_INSTALLED_NAME "com.apple.root.installed"
 
@@ -287,12 +294,16 @@ sort_xattrname_list(void *start, size_t length)
 		printf("\tEA %d = `%s'\n", nel, ptrs[nel]);
 	}
 #endif
+#if __BLOCKS__
 	qsort_b(ptrs, indx-1, sizeof(char*), ^(const void *left, const void *right) {
 		int rv;
 		char *lstr = *(char**)left, *rstr = *(char**)right;
 		rv = strcmp(lstr, rstr);
 		return rv;
 	});
+#else
+	qsort(ptrs, indx-1, sizeof(char*), copyfile_compare_names);
+#endif
 #ifdef DEBUG
 	printf("Sorted:\n");
 	for (nel = 0; nel < indx-1; nel++) {
