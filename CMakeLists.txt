@@ -27,3 +27,15 @@ target_link_libraries(system_copyfile PRIVATE system_kernel system_c system_asl 
 make_fat(system_copyfile)
 
 install(TARGETS system_copyfile DESTINATION libexec/darling/usr/lib/system)
+
+# The ppc slice (opt-in, see cmake/darling_ppc.cmake): libcopyfile is part of libSystem on Mac OS X 10.5
+if (DARLING_PPC)
+	darling_ppc_library(system_copyfile
+		SOURCES copyfile.c xattr_flags.c
+		DEFINITIONS -DHAVE_STDINT_H=1 -DPRIVATE=1
+		INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}
+		OUTPUT_NAME libcopyfile.dylib
+		INSTALL_NAME /usr/lib/system/libcopyfile.dylib
+		ALLOW_UNDEFINED)
+	darling_ppc_merge(system_copyfile system_copyfile)
+endif ()
