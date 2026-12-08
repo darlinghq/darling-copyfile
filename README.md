@@ -2,7 +2,7 @@
 
 ## Upstream URL
 
-https://github.com/apple-oss-distributions/copyfile/tree/copyfile-173.40.2
+https://github.com/apple-oss-distributions/copyfile/tree/copyfile-240
 
 ## Updating Source
 

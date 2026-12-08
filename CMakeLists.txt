@@ -39,3 +39,13 @@ if (DARLING_PPC)
 		ALLOW_UNDEFINED)
 	darling_ppc_merge(system_copyfile system_copyfile)
 endif ()
+
+add_darling_executable(copyfile_unpack_test
+	copyfile_unpack_test.c
+)
+target_link_libraries(copyfile_unpack_test
+	system_copyfile
+)
+
+enable_testing()
+add_test(NAME copyfile_unpack_test COMMAND darling shell /Volumes/SystemRoot$<TARGET_FILE:copyfile_unpack_test>)
