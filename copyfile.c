@@ -54,8 +54,19 @@
 # include <Kernel/sys/decmpfs.h>
 #endif
 
+/*
+ * Darling: clonefile(2) gained CLONE_ACL in macOS 12.6; Darling's xnu header
+ * predates it, while the emulation already accepts the flag (XNU_CLONE_ACL in
+ * darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/
+ * clonefile.h). See the PR description for the one-line change that would make
+ * this unnecessary: CLONE_ACL in darling-xnu's bsd/sys/clonefile.h.
+ */
+#ifndef CLONE_ACL
+#define CLONE_ACL 0x0004 /* Copy access control lists from source */
+#endif
+
 #include <TargetConditionals.h>
-#if !TARGET_OS_IPHONE
+#if !TARGET_OS_IPHONE && !defined(__ppc__) /* the ppc slice has no libquarantine: the stubs of the iOS configuration are used */
 #include <quarantine.h>
 
 #define	XATTR_QUARANTINE_NAME qtn_xattr_name
@@ -84,6 +95,14 @@ static int qtn_file_set_flags(__unused void *x, __unused uint32_t flags) { retur
 #define XATTR_MAX_BUFFER_SIZE     (32 * 1024 * 1024) // 32 MiB
 #define XATTR_MAX_GET_RETRIES     3
 #define XATTR_MAX_GET_RSRC_SIZE   (1024 * 1024) // 1 MiB
+
+#if !__BLOCKS__
+static int copyfile_compare_names(const void *left, const void *right)
+{
+	return strcmp(*(char**)left, *(char**)right);
+}
+#endif
+
 #define XATTR_ROOT_INSTALLED_NAME "com.apple.root.installed"
 
 #define S_ISSUD                   (S_ISUID | S_ISGID) // Mask for setuid/setgid bits
@@ -321,12 +340,16 @@ sort_xattrname_list(void *start, size_t length)
 		printf("\tEA %d = `%s'\n", nel, ptrs[nel]);
 	}
 #endif
+#if __BLOCKS__
 	qsort_b(ptrs, indx-1, sizeof(char*), ^(const void *left, const void *right) {
 		int rv;
 		char *lstr = *(char**)left, *rstr = *(char**)right;
 		rv = strcmp(lstr, rstr);
 		return rv;
 	});
+#else
+	qsort(ptrs, indx-1, sizeof(char*), copyfile_compare_names);
+#endif
 #ifdef DEBUG
 	printf("Sorted:\n");
 	for (nel = 0; nel < indx-1; nel++) {
@@ -5383,7 +5406,7 @@ static int copyfile_pack(copyfile_state_t s)
 		error = -1;
 		goto exit;
 	} else {
-		endnamebuf = ((char*)attrnamebuf) + ATTR_MAX_HDR_SIZE;
+		endnamebuf = attrnamebuf;
 	}
 
 	/*

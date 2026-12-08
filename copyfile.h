@@ -35,6 +35,19 @@
 #include <sys/cdefs.h>
 #include <stdint.h>
 
+/*
+ * Darling: the bounds-safety attributes used below come from <ptrcheck.h>,
+ * which is not part of the SDK here. Darling's xnu predates the header and its
+ * <sys/cdefs.h> has no fallback for the macros either, so define the two we use
+ * to nothing. (See the PR description for the two changes that would make this
+ * unnecessary: EXTERNAL_HEADERS/ptrcheck.h plus its __has_include() in
+ * bsd/sys/cdefs.h.)
+ */
+#ifndef __ptrcheck_abi_assume_single
+#define __ptrcheck_abi_assume_single(...)
+#define __unsafe_indexable
+#endif
+
 __BEGIN_DECLS
 __ptrcheck_abi_assume_single()
 struct _copyfile_state;

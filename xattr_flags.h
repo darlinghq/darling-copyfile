@@ -29,6 +29,12 @@
 #include <sys/cdefs.h>
 #include <Availability.h>
 
+/* Darling: <ptrcheck.h> is not part of the SDK, see copyfile.h. */
+#ifndef __ptrcheck_abi_assume_single
+#define __ptrcheck_abi_assume_single(...)
+#define __unsafe_indexable
+#endif
+
 __BEGIN_DECLS
 
 __ptrcheck_abi_assume_single()
