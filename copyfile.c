@@ -5126,10 +5126,6 @@ skip_fi:
 					goto bad;
 				}
 			}
-			if (errno == ENOTSUP || errno == EPERM) {
-				error = errno = 0;
-				goto bad;
-			}
 			copyfile_debug(1, "error %d setting resource fork attribute", error);
 			error = -1;
 			goto bad;
