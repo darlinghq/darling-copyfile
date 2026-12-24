@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013 Apple, Inc. All rights reserved.
+ * Copyright (c) 2013-22 Apple, Inc. All rights reserved.
  *
  * @APPLE_LICENSE_HEADER_START@
  * 
@@ -27,14 +27,15 @@
 #include <unistd.h>
 #include <err.h>
 #include <errno.h>
+
+#include "xattr_flags.h"
+
 #include <sys/types.h>
 #include <sys/xattr.h>
 #if __BLOCKS__
 #include <dispatch/dispatch.h>
 #include <xpc/private.h>
 #endif
-
-#include <xattr_flags.h>
 
 #define FLAG_DELIM_CHAR	'#'
 #define FLAG_DELIM_STR "#"
@@ -56,6 +57,11 @@ static const struct defaultList
 defaultUnboxedPropertyTable[] = {
 	{ "com.apple.quarantine", "PCS", 0 },	// not public
 	{ "com.apple.TextEncoding", "CS", 0 },	// Content-dependent, public
+	{ "com.apple.metadata:kMDItemCollaborationIdentifier", "B", 0 },	// Keep only for backup
+	{ "com.apple.metadata:kMDItemIsShared", "B", 0 },	// Keep only for backup
+	{ "com.apple.metadata:kMDItemSharedItemCurrentUserRole", "B", 0 },	// Keep only for backup
+	{ "com.apple.metadata:kMDItemOwnerName", "B", 0 },	// Keep only for backup
+	{ "com.apple.metadata:kMDItemFavoriteRank", "B", 0 }, // Keep only for backup
 	{ "com.apple.metadata:", "PS", propFlagsPrefix },	// Don't export, keep for copy & safe save
 	{ "com.apple.security.", "S", propFlagsPrefix },
 	{ XATTR_RESOURCEFORK_NAME, "PCS", 0 },	// Don't keep for safe save
@@ -68,6 +74,11 @@ static const struct defaultList
 defaultSandboxedPropertyTable[] = {
     { "com.apple.quarantine", "PCS", 0 },	// not public
     { "com.apple.TextEncoding", "CS", 0 },	// Content-dependent, public
+    { "com.apple.metadata:kMDItemCollaborationIdentifier", "B", 0 },	// Keep only for backup
+    { "com.apple.metadata:kMDItemIsShared", "B", 0 },	// Keep only for backup
+    { "com.apple.metadata:kMDItemSharedItemCurrentUserRole", "B", 0 },	// Keep only for backup
+    { "com.apple.metadata:kMDItemOwnerName", "B", 0 },	// Keep only for backup
+    { "com.apple.metadata:kMDItemFavoriteRank", "B", 0 }, // Keep only for backup
     { "com.apple.metadata:", "PS", propFlagsPrefix },	// Don't export, keep for copy & safe save
     { "com.apple.security.", "N", propFlagsPrefix },
     { XATTR_RESOURCEFORK_NAME, "PCS", 0 },	// Don't keep for safe save
@@ -93,6 +104,8 @@ PropertyListMapTable[] = {
 	{ 'P', 'p', XATTR_FLAG_NO_EXPORT },
 	{ 'N', 'n', XATTR_FLAG_NEVER_PRESERVE },
 	{ 'S', 's', XATTR_FLAG_SYNCABLE },
+	{ 'B', 'b', XATTR_FLAG_ONLY_BACKUP },
+	{ 'X', 'x', XATTR_FLAG_ONLY_SAVING },
 	{ 0, 0, 0 },
 };
 	
@@ -112,50 +125,64 @@ static const struct divineIntent {
 	int (^checker)(xattr_flags_t);
 } intentTable[] = {
 	{ XATTR_OPERATION_INTENT_COPY, ^(xattr_flags_t flags) {
-			if (flags & XATTR_FLAG_NEVER_PRESERVE)
+			if (flags & (XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP | XATTR_FLAG_ONLY_SAVING))
 				return 0;
 			return 1;
 		} },
 	{ XATTR_OPERATION_INTENT_SAVE, ^(xattr_flags_t flags) {
-			if (flags & (XATTR_FLAG_CONTENT_DEPENDENT | XATTR_FLAG_NEVER_PRESERVE))
+			if (flags & (XATTR_FLAG_CONTENT_DEPENDENT | XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP))
 				return 0;
 			return 1;
 		} },
 	{ XATTR_OPERATION_INTENT_SHARE, ^(xattr_flags_t flags) {
-			if ((flags & (XATTR_FLAG_NO_EXPORT | XATTR_FLAG_NEVER_PRESERVE)) != 0)
+			if (flags & (XATTR_FLAG_NO_EXPORT | XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP | XATTR_FLAG_ONLY_SAVING))
 				return 0;
 			return 1;
 		} },
 	{ XATTR_OPERATION_INTENT_SYNC, ^(xattr_flags_t flags) {
-			return (flags & (XATTR_FLAG_SYNCABLE | XATTR_FLAG_NEVER_PRESERVE)) == XATTR_FLAG_SYNCABLE;
+			return ((flags & (XATTR_FLAG_SYNCABLE | XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP))
+				== XATTR_FLAG_SYNCABLE);
+		} },
+	{ XATTR_OPERATION_INTENT_BACKUP, ^(xattr_flags_t flags) {
+			if (flags & XATTR_FLAG_NEVER_PRESERVE)
+				return 0;
+			return 1;
 		} },
 	{ 0, 0 },
 };
 #else
 static int checkCopyIntent(xattr_flags_t flags)
 {
-	if (flags & XATTR_FLAG_NEVER_PRESERVE)
+	if (flags & (XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP | XATTR_FLAG_ONLY_SAVING))
 		return 0;
 	return 1;
 }
 
 static int checkSaveIntent(xattr_flags_t flags)
 {
-	if (flags & (XATTR_FLAG_CONTENT_DEPENDENT | XATTR_FLAG_NEVER_PRESERVE))
+	if (flags & (XATTR_FLAG_CONTENT_DEPENDENT | XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP))
 		return 0;
 	return 1;
 }
 
 static int checkShareIntent(xattr_flags_t flags)
 {
-	if ((flags & (XATTR_FLAG_NO_EXPORT | XATTR_FLAG_NEVER_PRESERVE)) != 0)
+	if (flags & (XATTR_FLAG_NO_EXPORT | XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP | XATTR_FLAG_ONLY_SAVING))
 		return 0;
 	return 1;
 }
 
 static int checkSyncIntent(xattr_flags_t flags)
 {
-	return (flags & (XATTR_FLAG_SYNCABLE | XATTR_FLAG_NEVER_PRESERVE)) == XATTR_FLAG_SYNCABLE;
+	return ((flags & (XATTR_FLAG_SYNCABLE | XATTR_FLAG_NEVER_PRESERVE | XATTR_FLAG_ONLY_BACKUP))
+		== XATTR_FLAG_SYNCABLE);
+}
+
+static int checkBackupIntent(xattr_flags_t flags)
+{
+	if (flags & XATTR_FLAG_NEVER_PRESERVE)
+		return 0;
+	return 1;
 }
 
 static const struct divineIntent {
@@ -166,6 +193,7 @@ static const struct divineIntent {
 	{ XATTR_OPERATION_INTENT_SAVE, checkSaveIntent },
 	{ XATTR_OPERATION_INTENT_SHARE, checkShareIntent },
 	{ XATTR_OPERATION_INTENT_SYNC, checkSyncIntent },
+	{ XATTR_OPERATION_INTENT_BACKUP, checkBackupIntent },
 	{ 0, 0 },
 };
 #endif
@@ -251,7 +279,7 @@ stringToProperties(const char *proplist)
  * a string with the EA name, and the property list appended.  E.g., we
  * might return "com.apple.lfs.hfs.test#pD".
  *
- * The tricky part of this funciton is that it will not append any letters
+ * The tricky part of this function is that it will not append any letters
  * if the value is only the default properites.  In that case, it will copy
  * the EA name, and return that.
  *

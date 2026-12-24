@@ -12,10 +12,12 @@
 #include <sys/fcntl.h>
 #include <sys/stat.h>
 
-#include "../copyfile.h"
-#include "sparse_test.h"
 #include "test_utils.h"
 #include "systemx.h"
+
+REGISTER_TEST(sparse, false, TIMEOUT_MIN(1));
+REGISTER_TEST(sparse_recursive, false, TIMEOUT_MIN(1));
+REGISTER_TEST(fcopyfile_offset, false, 30);
 
 /*
  * Copy the file pointed to by src_fd (and orig_name) to copy_name,
@@ -192,7 +194,7 @@ typedef struct {
 } sparse_test_func;
 
 #define NUM_TEST_FUNCTIONS 11
-sparse_test_func test_functions[NUM_TEST_FUNCTIONS] = {
+sparse_test_func sparse_test_functions[NUM_TEST_FUNCTIONS] = {
 	{write_start_and_end_holes,		"start_and_end_holes"},
 	{write_middle_hole,				"middle_hole"},
 	{write_start_and_middle_holes,	"start_and_middle_holes"},
@@ -213,7 +215,7 @@ bool do_sparse_test(const char* apfs_test_directory, size_t block_size) {
 	off_t start_off;
 
 	for (size_t sub_test = 0; sub_test < NUM_TEST_FUNCTIONS; sub_test++) {
-		printf("START [%s]\n", test_functions[sub_test].name);
+		printf("START [%s]\n", sparse_test_functions[sub_test].name);
 		sub_test_success = false;
 
 		// Make new names for this file and its copies.
@@ -227,7 +229,7 @@ bool do_sparse_test(const char* apfs_test_directory, size_t block_size) {
 		assert_with_errno(fd >= 0);
 
 		// Write to the test file, making it sparse.
-		start_off = test_functions[sub_test].func(fd, (off_t) block_size);
+		start_off = sparse_test_functions[sub_test].func(fd, (off_t) block_size);
 		assert_no_err(fsync(fd));
 
 		// Make sure that a sparse copy is successful.
@@ -239,10 +241,10 @@ bool do_sparse_test(const char* apfs_test_directory, size_t block_size) {
 
 		// Report the result on stdout.
 		if (!sub_test_success) {
-			printf("FAIL  [%s]\n", test_functions[sub_test].name);
+			printf("FAIL  [%s]\n", sparse_test_functions[sub_test].name);
 			success = false;
 		} else {
-			printf("PASS  [%s]\n", test_functions[sub_test].name);
+			printf("PASS  [%s]\n", sparse_test_functions[sub_test].name);
 		}
 
 		// Cleanup for the next test.
@@ -264,8 +266,6 @@ bool do_sparse_recursive_test(const char *apfs_test_directory, size_t block_size
 	char exterior_file_src[BSIZE_B] = {0}, interior_file_src[BSIZE_B] = {0}, exterior_file_dst[BSIZE_B] = {0}, interior_file_dst[BSIZE_B] = {0};
 	struct stat exterior_file_src_sb, interior_file_src_sb, exterior_file_dst_sb, interior_file_dst_sb;
 	bool success = true;
-
-	printf("START [sparse_recursive]\n");
 
 	// Get ready for the test.
 	memset(&exterior_file_src_sb, 0, sizeof(exterior_file_src_sb));
@@ -322,12 +322,6 @@ bool do_sparse_recursive_test(const char *apfs_test_directory, size_t block_size
 	success &= verify_copy_contents(exterior_file_src, exterior_file_dst);
 	success &= verify_copy_contents(interior_file_src, interior_file_dst);
 
-	if (success) {
-		printf("PASS  [sparse_recursive]\n");
-	} else {
-		printf("FAIL  [sparse_recursive]\n");
-	}
-
 	assert_no_err(close(interior_file_src_fd));
 	assert_no_err(close(exterior_file_src_fd));
 	(void)removefile(exterior_dir_src, NULL, REMOVEFILE_RECURSIVE);
@@ -340,8 +334,6 @@ bool do_fcopyfile_offset_test(const char *apfs_test_directory, size_t block_size
 	int src_fd, sparse_copy_fd, full_copy_fd, test_file_id;
 	char out_name[BSIZE_B], sparse_copy_name[BSIZE_B], full_copy_name[BSIZE_B];
 	bool success = true;
-
-	printf("START [fcopyfile_offset]\n");
 
 	// Make new names for this file and its copies.
 	test_file_id = rand() % DEFAULT_NAME_MOD;
@@ -384,12 +376,6 @@ bool do_fcopyfile_offset_test(const char *apfs_test_directory, size_t block_size
 
 	// Check that the source matches the copy at the appropriate region.
 	success &= verify_fd_contents(src_fd, 0, full_copy_fd, block_size, 4 * block_size);
-
-	if (success) {
-		printf("PASS  [fcopyfile_offset]\n");
-	} else {
-		printf("FAIL  [fcopyfile_offset]\n");
-	}
 
 	assert_no_err(close(full_copy_fd));
 	assert_no_err(close(sparse_copy_fd));
