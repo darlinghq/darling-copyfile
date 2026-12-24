@@ -190,16 +190,32 @@ int main(void)
 	uint32_t be_oversize_len = OSSwapHostToBigInt32(oversize_len);
 	pwrite(ad_fd, &be_oversize_len, 4, 46);
 	close(ad_fd);
-	free(oversize_buf);
 
 	state = copyfile_state_alloc();
 	ret = copyfile(TEST_AD_PATH, TEST_DST_PATH, state, COPYFILE_UNPACK | COPYFILE_XATTR);
 	copyfile_state_free(state);
-	if (ret == 0) {
-		fprintf(stderr, "Test 3 FAILED: copyfile UNPACK falsely reported success on non-empty resource fork!\n");
+	if (ret != 0) {
+		fprintf(stderr, "Test 3 FAILED: copyfile UNPACK of a resource fork failed: ret = %d\n", ret);
+		free(oversize_buf);
 		return 1;
 	}
-	printf("Test 3 PASSED: non-empty resource fork correctly failed with ret = %d (no false success/data loss)\n\n", ret);
+	// success must mean that the destination has the fork
+	char *restored = calloc(1, oversize_len);
+	if (!restored) {
+		perror("calloc restored");
+		free(oversize_buf);
+		return 1;
+	}
+	attr_len = getxattr(TEST_DST_PATH, XATTR_RESOURCEFORK_NAME, restored, oversize_len, 0, 0);
+	if (attr_len != (ssize_t)oversize_len || memcmp(restored, oversize_buf, oversize_len) != 0) {
+		fprintf(stderr, "Test 3 FAILED: the restored resource fork differs (length %zd)\n", attr_len);
+		free(restored);
+		free(oversize_buf);
+		return 1;
+	}
+	free(restored);
+	free(oversize_buf);
+	printf("Test 3 PASSED: non-empty resource fork restored\n\n");
 
 	cleanup_files();
 	printf("All copyfile_unpack tests PASSED!\n");
