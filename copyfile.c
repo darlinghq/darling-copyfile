@@ -2590,7 +2590,12 @@ static int copyfile_data_sparse(copyfile_state_t s, size_t input_blk_size, size_
 		errno = EINVAL;
 		goto error_exit;
 	} else if (src_size == 0) {
-		// This is a zero-length file: no work to do.
+		// Unless it has data after all (see copyfile_get_bsizes): that takes a
+		// full copy, which fails if the caller did not allow one.
+		char byte;
+		if (pread(src_fd, &byte, 1, 0) != 0) {
+			return ENOTSUP;
+		}
 		goto exit;
 	}
 
@@ -2903,7 +2908,9 @@ static void copyfile_get_bsizes(copyfile_state_t s, bool copy_rsrc, copyfile_bsi
 	}
 
 	// 6453525 and 34848916 require us to limit our blocksize to resonable values.
-	if ((size_t) sb->st_size < iBlocksize && iMinblocksize > 0) {
+	// A size of 0 does not prove the file is empty (/proc, some FUSE files),
+	// and a block size of 0 would copy none of its data.
+	if (sb->st_size > 0 && (size_t) sb->st_size < iBlocksize && iMinblocksize > 0) {
 		copyfile_debug(3, "rounding up block size from fsize: %lld to multiple of %zu\n",
 			s->sb.st_size, iMinblocksize);
 		iBlocksize = roundup((size_t) sb->st_size, iMinblocksize);
@@ -2913,6 +2920,14 @@ static void copyfile_get_bsizes(copyfile_state_t s, bool copy_rsrc, copyfile_bsi
 	if (iBlocksize > blocksize_limit) {
 		iBlocksize = blocksize_limit;
 		oBlocksize = MIN(oBlocksize, iBlocksize);
+	}
+
+	// Without a known block size (fstatfs failed or reported 0) no data would be copied either.
+	if (iBlocksize == 0) {
+		iBlocksize = sb->st_blksize > 0 ? sb->st_blksize : 4096;
+	}
+	if (oBlocksize == 0) {
+		oBlocksize = iBlocksize;
 	}
 
 	// Save our decided values.

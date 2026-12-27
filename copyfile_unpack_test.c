@@ -59,6 +59,33 @@ static const rsrcfork_header_t empty_rsrcfork_header = {
 	OSSwapHostToBigInt16(-1),
 };
 
+// Linux's /proc files report a size of 0 and have data.
+#define TEST_SIZE_ZERO_PATH "/Volumes/SystemRoot/proc/version"
+
+static ssize_t read_file(const char *path, char *buf, size_t len)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		return -1;
+	}
+	ssize_t n = read(fd, buf, len);
+	close(fd);
+	return n;
+}
+
+static int copies_whole_data(const char *src, copyfile_flags_t flags)
+{
+	char want[4096], got[4096];
+	ssize_t want_len = read_file(src, want, sizeof(want));
+	unlink(TEST_DST_PATH);
+	if (want_len < 0 || copyfile(src, TEST_DST_PATH, NULL, flags) != 0) {
+		perror(src);
+		return 0;
+	}
+	ssize_t got_len = read_file(TEST_DST_PATH, got, sizeof(got));
+	return got_len == want_len && memcmp(got, want, want_len) == 0;
+}
+
 static void cleanup_files(void)
 {
 	unlink(TEST_SRC_PATH);
@@ -216,6 +243,33 @@ int main(void)
 	free(restored);
 	free(oversize_buf);
 	printf("Test 3 PASSED: non-empty resource fork restored\n\n");
+
+	printf("--- Test 4: a size of 0 does not mean no data ---\n");
+	cleanup_files();
+	struct stat st;
+	if (stat(TEST_SIZE_ZERO_PATH, &st) != 0 || st.st_size != 0 ||
+		read_file(TEST_SIZE_ZERO_PATH, val_buf, sizeof(val_buf)) <= 0) {
+		fprintf(stderr, "Test 4 FAILED: %s is not a file of size 0 with data\n", TEST_SIZE_ZERO_PATH);
+		return 1;
+	}
+	fd = open(TEST_SRC_PATH, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (fd < 0 || close(fd) != 0) {
+		perror("create empty src");
+		return 1;
+	}
+	if (!copies_whole_data(TEST_SIZE_ZERO_PATH, COPYFILE_DATA) ||
+		!copies_whole_data(TEST_SIZE_ZERO_PATH, COPYFILE_DATA | COPYFILE_DATA_SPARSE) ||
+		!copies_whole_data(TEST_SRC_PATH, COPYFILE_DATA)) {
+		fprintf(stderr, "Test 4 FAILED: a copy differs from its source\n");
+		return 1;
+	}
+	// without COPYFILE_DATA there is no full copy to fall back to
+	unlink(TEST_DST_PATH);
+	if (copyfile(TEST_SIZE_ZERO_PATH, TEST_DST_PATH, NULL, COPYFILE_DATA_SPARSE) == 0) {
+		fprintf(stderr, "Test 4 FAILED: a sparse-only copy of %s succeeded\n", TEST_SIZE_ZERO_PATH);
+		return 1;
+	}
+	printf("Test 4 PASSED: size 0 files copied whole\n\n");
 
 	cleanup_files();
 	printf("All copyfile_unpack tests PASSED!\n");
