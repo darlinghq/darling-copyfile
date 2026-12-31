@@ -48,4 +48,10 @@ target_link_libraries(copyfile_unpack_test
 )
 
 enable_testing()
-add_test(NAME copyfile_unpack_test COMMAND darling shell /Volumes/SystemRoot$<TARGET_FILE:copyfile_unpack_test>)
+# The test runs in a guest, and `darling shell` starts one only for a launcher that is setuid root, for root itself or
+# when the caller picked an unprivileged mode (DARLING_NONROOT or DARLING_ROOTLESS). A build tree has none of these, so
+# the test is skipped there (exit status 77) instead of failing the build's whole test run.
+add_test(NAME copyfile_unpack_test
+	COMMAND sh -c "[ -u \"$0\" ] || [ \"$(id -u)\" = 0 ] || [ -n \"$DARLING_NONROOT\" ] || [ -n \"$DARLING_ROOTLESS\" ] || exit 77; exec \"$0\" shell \"$1\""
+		$<TARGET_FILE:darling> /Volumes/SystemRoot$<TARGET_FILE:copyfile_unpack_test>)
+set_tests_properties(copyfile_unpack_test PROPERTIES SKIP_RETURN_CODE 77)
